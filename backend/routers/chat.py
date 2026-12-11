@@ -2,7 +2,9 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional
 import traceback
-from agent.core import AgentCore
+import httpx
+
+from agent.core import AgentCore, ModelNotAvailable
 
 router = APIRouter()
 agent = AgentCore()
@@ -32,6 +34,10 @@ async def chat(request: ChatRequest):
             conversation_id=conv_id
         )
         return ChatResponse(**result)
+    except ModelNotAvailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
+    except httpx.ConnectError:
+        raise HTTPException(status_code=503, detail="Ollama isn't running on the server. Start the Ollama app, then try again.")
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))

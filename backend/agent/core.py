@@ -73,6 +73,19 @@ def _ollama_options(payload: dict) -> dict:
     return payload
 
 
+class ModelNotAvailable(RuntimeError):
+    """Ollama is up but doesn't have MODEL (not pulled yet, or still downloading)."""
+
+
+def _raise_for_ollama(response: httpx.Response) -> None:
+    if response.status_code == 404:
+        raise ModelNotAvailable(
+            f"The model '{MODEL}' isn't available in Ollama yet. If it's still "
+            f"downloading, try again when it finishes; otherwise run: ollama pull {MODEL}"
+        )
+    response.raise_for_status()
+
+
 def agent_status() -> dict:
     """Config snapshot for the /health/tools diagnostic endpoint."""
     return {
@@ -241,7 +254,7 @@ class AgentCore:
                     payload["tools"] = self._tools
 
                 response = await client.post(OLLAMA_URL, json=payload)
-                response.raise_for_status()
+                _raise_for_ollama(response)
                 data = response.json()
                 msg = data.get("message", {})
 
@@ -289,5 +302,5 @@ class AgentCore:
         })
         async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
             response = await client.post(OLLAMA_URL, json=payload)
-            response.raise_for_status()
+            _raise_for_ollama(response)
             return response.json().get("message", {}).get("content", "")

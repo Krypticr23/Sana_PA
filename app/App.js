@@ -118,8 +118,17 @@ export default function App() {
       }
     } catch (error) {
       console.log('[SANA] send error:', error.message);
-      Alert.alert('Connection error', 'Could not reach SANA. Check the server in Settings.');
-      setMessages((prev) => [...prev, { role: 'assistant', content: 'Connection failed. Try another server.' }]);
+      // A response means SANA was reached but something on the server failed
+      // (e.g. the model is still downloading): show its reason, not "connection".
+      const detail = error.response && error.response.data && error.response.data.detail;
+      if (error.response && error.response.status === 401) {
+        setMessages((prev) => [...prev, { role: 'assistant', content: 'API key rejected. Check SANA_API_KEY in src/config.js.' }]);
+      } else if (detail) {
+        setMessages((prev) => [...prev, { role: 'assistant', content: 'Server problem: ' + detail }]);
+      } else {
+        Alert.alert('Connection error', 'Could not reach SANA. Check the server in Settings.');
+        setMessages((prev) => [...prev, { role: 'assistant', content: 'Connection failed. Try another server.' }]);
+      }
     } finally {
       setLoading(false);
     }
