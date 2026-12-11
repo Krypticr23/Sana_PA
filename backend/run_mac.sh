@@ -33,14 +33,26 @@ if [ -z "${SANA_API_KEY:-}" ]; then
   echo "SANA_API_KEY=$GEN" >> "$ENV_FILE"
   export SANA_API_KEY="$GEN"
 fi
-echo "==> API key (paste this into the app's src/config.js as SANA_API_KEY):"
-echo "    $SANA_API_KEY"
+# Only show the key on a real terminal, never in the auto-start log file.
+if [ -t 1 ]; then
+  echo "==> API key (paste this into the app's src/config.js as SANA_API_KEY):"
+  echo "    $SANA_API_KEY"
+fi
 
-# 1. Is Ollama up?
+# 1. Is Ollama up? If not, open the Ollama app and give it a minute (at login
+#    the auto-start agent can win the race against Ollama's own login item).
 if ! curl -s -o /dev/null "http://localhost:11434/api/tags"; then
-  echo "!! Ollama isn't responding on :11434."
-  echo "   Start it first:  ollama serve   (or just open the Ollama app), then retry."
-  exit 1
+  echo "==> Ollama isn't running — starting the Ollama app ..."
+  open -g -a Ollama 2>/dev/null || true
+  for _ in $(seq 1 60); do
+    curl -s -o /dev/null "http://localhost:11434/api/tags" && break
+    sleep 1
+  done
+  if ! curl -s -o /dev/null "http://localhost:11434/api/tags"; then
+    echo "!! Ollama still isn't responding on :11434."
+    echo "   Open the Ollama app (or run: ollama serve), then retry."
+    exit 1
+  fi
 fi
 
 # 2. Is the model available? (tool-calling needs a capable model like Qwen)
