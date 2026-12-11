@@ -13,6 +13,7 @@ import {
   Alert,
   Modal,
   Pressable,
+  Switch,
 } from 'react-native';
 import {
   sendMessage,
@@ -27,8 +28,15 @@ import {
   setCustomUrl,
   clearCustomUrl,
   getCustomUrl,
+  getFacts,
+  deleteFact,
   SERVERS,
 } from './src/services/api';
+import { getBriefPref, setBriefPref, listenForBriefTaps } from './src/services/notifications';
+import TasksScreen from './src/screens/TasksScreen';
+import BriefScreen from './src/screens/BriefScreen';
+
+const pad2 = (n) => String(n).padStart(2, '0');
 
 export default function App() {
   const [messages, setMessages] = useState([]);
@@ -43,10 +51,23 @@ export default function App() {
   const [customUrlInput, setCustomUrlInput] = useState('');
   const [serverStatuses, setServerStatuses] = useState({});
 
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [briefOpen, setBriefOpen] = useState(false);
+  const [briefPref, setBriefPrefState] = useState({ enabled: false, hour: 7, minute: 30 });
+  const [facts, setFacts] = useState([]);
+
   const scrollRef = useRef(null);
 
   useEffect(() => {
     initServer();
+    getBriefPref().then(setBriefPrefState);
+    // Tapping the daily notification opens the brief (closing anything on top).
+    return listenForBriefTaps(() => {
+      setDrawerOpen(false);
+      setSettingsOpen(false);
+      setTasksOpen(false);
+      setTimeout(() => setBriefOpen(true), 350);
+    });
   }, []);
 
   const initServer = async () => {
@@ -173,15 +194,71 @@ export default function App() {
     ]);
   };
 
+  // ---- Screens opened from the drawer ----
+  // Close drawer first; iOS cannot reliably show two modals at once.
+  const openFromDrawer = (open) => {
+    setDrawerOpen(false);
+    setTimeout(open, 350);
+  };
+
+  const openTasks = () => openFromDrawer(() => setTasksOpen(true));
+  const openBrief = () => openFromDrawer(() => setBriefOpen(true));
+
   // ---- Settings ----
   const openSettings = () => {
     console.log('[SANA] settings tapped');
-    // Close drawer first; iOS cannot reliably show two modals at once.
-    setDrawerOpen(false);
-    setTimeout(() => {
+    openFromDrawer(() => {
       setSettingsOpen(true);
       checkAllServers();
-    }, 350);
+      refreshFacts();
+    });
+  };
+
+  // ---- Morning brief notification ----
+  const saveBriefPref = async (changes) => {
+    try {
+      const saved = await setBriefPref({ ...briefPref, ...changes });
+      setBriefPrefState(saved);
+      if (changes.enabled && !saved.enabled) {
+        Alert.alert('Notifications off', 'Allow notifications for SANA in your phone settings to get the morning brief.');
+      }
+    } catch (e) {
+      Alert.alert('Error', 'Could not schedule the morning brief');
+    }
+  };
+
+  // Step the brief time by 15 minutes, wrapping around midnight.
+  const shiftBriefTime = (delta) => {
+    const total = (briefPref.hour * 60 + briefPref.minute + delta + 1440) % 1440;
+    saveBriefPref({ hour: Math.floor(total / 60), minute: total % 60 });
+  };
+
+  // ---- Memory ----
+  const refreshFacts = async () => {
+    try {
+      setFacts(await getFacts());
+    } catch (e) {
+      console.log('[SANA] getFacts error:', e.message);
+      setFacts([]);
+    }
+  };
+
+  const handleDeleteFact = (fact) => {
+    Alert.alert('Forget this?', '"' + fact.fact + '"', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Forget',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await deleteFact(fact.id);
+            setFacts((prev) => prev.filter((f) => f.id !== fact.id));
+          } catch (e) {
+            Alert.alert('Error', 'Failed to delete');
+          }
+        },
+      },
+    ]);
   };
 
   const checkAllServers = async () => {
@@ -285,7 +362,7 @@ export default function App() {
             <Text style={styles.emptyTitle}>Good to see you</Text>
             <Text style={styles.emptySubtitle}>What can I help you with today?</Text>
             <View style={styles.suggestions}>
-              {['Plan my day', 'Help me prep for a meeting', 'Remind me to call mom tonight', 'Summarize my week'].map((s, i) => (
+              {['Plan my day', "What's on my to-do list?", 'Remind me to call mom tonight', 'Summarize my week'].map((s, i) => (
                 <TouchableOpacity key={i} style={styles.suggestionChip} onPress={() => setInput(s)} activeOpacity={0.6}>
                   <Text style={styles.suggestionText}>{s}</Text>
                 </TouchableOpacity>
@@ -359,6 +436,15 @@ export default function App() {
                 <Text style={styles.newChatIconText}>+</Text>
               </View>
               <Text style={styles.newChatRowText}>New chat</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity style={styles.navRow} onPress={openBrief} activeOpacity={0.6}>
+              <Text style={styles.navIcon}>☀</Text>
+              <Text style={styles.navRowText}>Today's brief</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.navRow} onPress={openTasks} activeOpacity={0.6}>
+              <Text style={styles.navIcon}>✓</Text>
+              <Text style={styles.navRowText}>Tasks</Text>
             </TouchableOpacity>
 
             <Text style={styles.sectionLabel}>Recent</Text>
@@ -471,6 +557,50 @@ export default function App() {
               </View>
             </View>
 
+            <Text style={styles.settingsSection}>Morning Brief</Text>
+            <View style={styles.settingsCard}>
+              <View style={styles.aboutRow}>
+                <Text style={styles.settingsLabel}>Daily notification</Text>
+                <Switch
+                  value={briefPref.enabled}
+                  onValueChange={(v) => saveBriefPref({ enabled: v })}
+                  trackColor={{ true: '#22c55e', false: '#2a2a2a' }}
+                />
+              </View>
+              <View style={styles.divider} />
+              <View style={styles.aboutRow}>
+                <Text style={styles.settingsLabel}>Time</Text>
+                <View style={styles.stepper}>
+                  <TouchableOpacity onPress={() => shiftBriefTime(-15)} style={styles.stepBtn} activeOpacity={0.6}>
+                    <Text style={styles.stepBtnText}>-</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.stepValue}>{pad2(briefPref.hour) + ':' + pad2(briefPref.minute)}</Text>
+                  <TouchableOpacity onPress={() => shiftBriefTime(15)} style={styles.stepBtn} activeOpacity={0.6}>
+                    <Text style={styles.stepBtnText}>+</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+
+            <Text style={styles.settingsSection}>What SANA Remembers</Text>
+            <View style={styles.settingsCard}>
+              {facts.length === 0 ? (
+                <Text style={styles.dangerHint}>Nothing yet. Tell SANA about yourself in chat and it will remember.</Text>
+              ) : (
+                facts.map((f, i) => (
+                  <View key={f.id}>
+                    {i > 0 && <View style={styles.divider} />}
+                    <View style={styles.aboutRow}>
+                      <Text style={[styles.aboutValue, styles.flex]}>{f.fact}</Text>
+                      <TouchableOpacity onPress={() => handleDeleteFact(f)} style={styles.deleteBtn} activeOpacity={0.5} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                        <Text style={styles.deleteBtnText}>x</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                ))
+              )}
+            </View>
+
             <Text style={styles.settingsSection}>Account</Text>
             <View style={styles.settingsCard}>
               <View style={styles.accountRow}>
@@ -496,7 +626,7 @@ export default function App() {
             <View style={styles.settingsCard}>
               <View style={styles.aboutRow}>
                 <Text style={styles.settingsLabel}>Version</Text>
-                <Text style={styles.aboutValue}>0.2.1</Text>
+                <Text style={styles.aboutValue}>0.3.0</Text>
               </View>
               <View style={styles.divider} />
               <View style={styles.aboutRow}>
@@ -508,6 +638,14 @@ export default function App() {
             <View style={styles.bottomSpacer} />
           </ScrollView>
         </SafeAreaView>
+      </Modal>
+
+      {/* ===== Tasks & Brief Modals ===== */}
+      <Modal visible={tasksOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setTasksOpen(false)}>
+        <TasksScreen onClose={() => setTasksOpen(false)} />
+      </Modal>
+      <Modal visible={briefOpen} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setBriefOpen(false)}>
+        <BriefScreen onClose={() => setBriefOpen(false)} />
       </Modal>
     </SafeAreaView>
   );
@@ -621,6 +759,9 @@ const styles = StyleSheet.create({
   newChatIcon: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#1f1f1f', justifyContent: 'center', alignItems: 'center', marginRight: 12 },
   newChatIconText: { color: '#fff', fontSize: 18, marginTop: -2 },
   newChatRowText: { color: '#fff', fontSize: 15, fontWeight: '500' },
+  navRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12, marginHorizontal: 8, marginTop: 4, borderRadius: 12 },
+  navIcon: { color: '#aaa', fontSize: 16, width: 32, textAlign: 'center', marginRight: 12 },
+  navRowText: { color: '#e0e0e0', fontSize: 15 },
 
   sectionLabel: {
     color: '#666',
@@ -723,4 +864,9 @@ const styles = StyleSheet.create({
 
   aboutRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
   aboutValue: { color: '#fff', fontSize: 14 },
+
+  stepper: { flexDirection: 'row', alignItems: 'center' },
+  stepBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#1a1a1a', justifyContent: 'center', alignItems: 'center' },
+  stepBtnText: { color: '#fff', fontSize: 18, marginTop: -2 },
+  stepValue: { color: '#fff', fontSize: 16, fontWeight: '600', marginHorizontal: 14, fontVariant: ['tabular-nums'] },
 });

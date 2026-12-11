@@ -57,7 +57,8 @@ const authHeaders = async (extra = {}) => {
 const api = async () => {
   const baseURL = await getActiveServer();
   const headers = await authHeaders({ 'Content-Type': 'application/json' });
-  return axios.create({ baseURL, timeout: 60000, headers });
+  // Long timeout: a big model can take minutes to load on the first message.
+  return axios.create({ baseURL, timeout: 300000, headers });
 };
 
 export const sendMessage = async (message) => {
@@ -160,4 +161,54 @@ export const clearCustomUrl = async () => {
 
 export const getCustomUrl = async () => {
   return (await AsyncStorage.getItem('sana_custom_url')) || '';
+};
+
+// ---- Tasks (Apple Reminders, Mac server only) ----
+export const getTasks = async () => {
+  const client = await api();
+  const response = await client.get('/tasks/');
+  return response.data.tasks || [];
+};
+
+export const createTask = async (title, due) => {
+  const client = await api();
+  const response = await client.post('/tasks/', { title, due: due || null });
+  return response.data.task;
+};
+
+export const completeTask = async (taskId, completed = true) => {
+  const client = await api();
+  const response = await client.post('/tasks/' + encodeURIComponent(taskId) + '/complete', { completed });
+  return response.data.task;
+};
+
+export const deleteTask = async (taskId) => {
+  const client = await api();
+  const response = await client.delete('/tasks/' + encodeURIComponent(taskId));
+  return response.data;
+};
+
+// ---- Morning brief ----
+// withSummary=false returns just the events/tasks, fast. With the summary it
+// waits on the model, which can take a while when the model first loads.
+export const getBrief = async (withSummary = true) => {
+  const client = await api();
+  const response = await client.get('/brief/', {
+    params: { user_id: USER_ID, summary: withSummary },
+    timeout: withSummary ? 300000 : 30000,
+  });
+  return response.data;
+};
+
+// ---- Long-term memory ----
+export const getFacts = async () => {
+  const client = await api();
+  const response = await client.get('/memory/' + USER_ID);
+  return response.data.facts || [];
+};
+
+export const deleteFact = async (factId) => {
+  const client = await api();
+  const response = await client.delete('/memory/' + USER_ID + '/' + encodeURIComponent(factId));
+  return response.data;
 };
