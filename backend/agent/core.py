@@ -1,8 +1,9 @@
 import os
 import json
 import asyncio
+import time
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import AsyncIterator, Optional
 
 import httpx
 
@@ -72,11 +73,34 @@ def _memory_tools_enabled() -> bool:
 _KEEP_ALIVE = os.environ.get("SANA_KEEP_ALIVE", "2h")
 
 
-def _ollama_options(payload: dict) -> dict:
+def _ollama_options(payload: dict, think: Optional[bool] = None) -> dict:
+    """keep_alive plus thinking: a per-request `think` wins over SANA_THINK."""
     payload["keep_alive"] = _KEEP_ALIVE
-    if _THINK is not None:
+    if think is not None:
+        payload["think"] = think
+    elif _THINK is not None:
         payload["think"] = _THINK.lower() in ("1", "true", "yes", "on")
     return payload
+
+
+# What the app shows while a tool runs ("Checking your reminders…").
+TOOL_STATUS = {
+    "list_calendars": "Looking at your calendars",
+    "get_events": "Checking your calendar",
+    "get_upcoming": "Checking your calendar",
+    "create_event": "Preparing the event",
+    "update_event": "Preparing the change",
+    "delete_event": "Preparing the change",
+    "list_reminder_lists": "Looking at your lists",
+    "get_reminders": "Checking your reminders",
+    "get_due_reminders": "Checking what's due",
+    "create_reminder": "Preparing the reminder",
+    "update_reminder": "Preparing the change",
+    "complete_reminder": "Preparing the change",
+    "delete_reminder": "Preparing the change",
+    "remember_fact": "Saving to memory",
+    "forget_fact": "Updating memory",
+}
 
 
 class ModelNotAvailable(RuntimeError):
@@ -250,7 +274,28 @@ class AgentCore:
             prompt += REMINDERS_ADDENDUM
         return prompt
 
-    async def chat(self, user_id: str, message: str, conversation_id: Optional[str] = None) -> dict:
+    async def chat(self, user_id: str, message: str, conversation_id: Optional[str] = None, think: Optional[bool] = None) -> dict:
+        """Non-streaming chat: runs chat_stream to completion."""
+        result = {}
+        async for event in self.chat_stream(user_id, message, conversation_id, think):
+            if event["type"] == "done":
+                result = {"response": event["response"], "conversation_id": event["conversation_id"]}
+        return result
+
+    async def chat_stream(
+        self, user_id: str, message: str, conversation_id: Optional[str] = None, think: Optional[bool] = None
+    ) -> AsyncIterator[dict]:
+        """Run one chat turn, yielding events as the reply is produced:
+
+          {"type": "thinking", "text": ...}  reasoning tokens (think mode only)
+          {"type": "delta", "text": ...}     answer tokens
+          {"type": "status", "text": ...}    a tool is running
+          {"type": "reset"}                  drop the partial answer: that round
+                                             turned into tool calls
+          {"type": "done", "response", "conversation_id", "thought_seconds"}
+
+        Errors (e.g. ModelNotAvailable) are raised; the router reports them.
+        """
         history = self.memory.get_history(user_id, conversation_id)
         messages = [{"role": "system", "content": self._system_prompt(user_id)}]
         messages.extend(history)
@@ -261,33 +306,60 @@ class AgentCore:
         messages.append({"role": "user", "content": content})
 
         assistant_message = ""
+        thought_seconds = 0.0
         async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
             for _ in range(MAX_TOOL_ITERS):
-                payload = _ollama_options({"model": MODEL, "messages": messages, "stream": False})
+                payload = _ollama_options({"model": MODEL, "messages": messages, "stream": True}, think)
                 if self._tools:
                     payload["tools"] = self._tools
 
-                response = await client.post(OLLAMA_URL, json=payload)
-                _raise_for_ollama(response)
-                data = response.json()
-                msg = data.get("message", {})
+                content, tool_calls = "", []
+                think_started = None
+                async with client.stream("POST", OLLAMA_URL, json=payload) as response:
+                    if response.status_code >= 400:
+                        await response.aread()
+                        _raise_for_ollama(response)
+                    async for line in response.aiter_lines():
+                        if not line.strip():
+                            continue
+                        chunk = json.loads(line)
+                        if chunk.get("error"):
+                            raise RuntimeError(chunk["error"])
+                        msg = chunk.get("message", {}) or {}
+                        if msg.get("thinking"):
+                            think_started = think_started or time.monotonic()
+                            yield {"type": "thinking", "text": msg["thinking"]}
+                        if (msg.get("content") or msg.get("tool_calls")) and think_started:
+                            thought_seconds += time.monotonic() - think_started
+                            think_started = None
+                        if msg.get("content"):
+                            content += msg["content"]
+                            yield {"type": "delta", "text": msg["content"]}
+                        if msg.get("tool_calls"):
+                            tool_calls.extend(msg["tool_calls"])
+                        if chunk.get("done"):
+                            break
+                if think_started:
+                    thought_seconds += time.monotonic() - think_started
 
-                tool_calls = msg.get("tool_calls")
                 if not tool_calls:
                     if self._tools:
                         print("[SANA] model answered with NO tool calls this turn")
-                    assistant_message = msg.get("content", "")
+                    assistant_message = content
                     break
 
                 names = [(c.get("function", {}) or {}).get("name") for c in tool_calls]
                 print(f"[SANA] model requested {len(tool_calls)} tool call(s): {names}")
+                if content:
+                    yield {"type": "reset"}
 
                 # Record the assistant's tool-call turn, then run each tool.
-                messages.append(msg)
+                messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
                 for call in tool_calls:
                     fn = call.get("function", {}) or {}
                     name = fn.get("name", "")
                     args = fn.get("arguments", {})
+                    yield {"type": "status", "text": TOOL_STATUS.get(name, "Working on it")}
                     # EventKit is blocking — run it off the event loop.
                     result = await asyncio.to_thread(self._dispatch, user_id, name, args)
                     print(f"[SANA]   tool {name} args={args} -> {result.get('status')}")
@@ -298,6 +370,7 @@ class AgentCore:
                     "I started working on that but ran out of tool steps. "
                     "Could you rephrase or break it into smaller parts?"
                 )
+                yield {"type": "delta", "text": assistant_message}
 
         conv_id = self.memory.save_message(
             user_id=user_id,
@@ -305,7 +378,12 @@ class AgentCore:
             user_message=message,
             assistant_message=assistant_message,
         )
-        return {"response": assistant_message, "conversation_id": conv_id}
+        yield {
+            "type": "done",
+            "response": assistant_message,
+            "conversation_id": conv_id,
+            "thought_seconds": round(thought_seconds, 1),
+        }
 
     async def generate(self, system: str, user: str) -> str:
         """One-shot completion with no tools or history (used by the morning brief)."""

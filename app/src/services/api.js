@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { fetch as streamingFetch } from 'expo/fetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SANA_URL, SANA_API_KEY } from '../config';
 
@@ -71,6 +72,54 @@ export const sendMessage = async (message) => {
     await AsyncStorage.setItem('conversation_id', response.data.conversation_id);
   }
   return response.data;
+};
+
+// Streams a reply. onEvent receives each event from POST /chat/stream:
+// thinking / delta / status / reset text pieces, then done (or error).
+// Resolves with the final 'done' event; throws with .detail on failure.
+export const streamMessage = async (message, { think = null, onEvent } = {}) => {
+  const conversationId = await AsyncStorage.getItem('conversation_id');
+  const baseURL = await getActiveServer();
+  const headers = await authHeaders({ 'Content-Type': 'application/json', Accept: 'application/x-ndjson' });
+  const response = await streamingFetch(baseURL.replace(/\/$/, '') + '/chat/stream', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ message, user_id: USER_ID, conversation_id: conversationId || null, think }),
+  });
+  if (!response.ok) {
+    const error = new Error('Request failed with status code ' + response.status);
+    error.response = { status: response.status, data: await response.json().catch(() => ({})) };
+    throw error;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let final = null;
+  const handle = (line) => {
+    if (!line.trim()) return;
+    const event = JSON.parse(line);
+    if (event.type === 'error') {
+      const error = new Error(event.detail);
+      error.response = { status: 500, data: { detail: event.detail } };
+      throw error;
+    }
+    if (event.type === 'done') final = event;
+    if (onEvent) onEvent(event);
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop();
+    lines.forEach(handle);
+  }
+  handle(buffer);
+
+  if (!final) throw new Error('The reply stream ended early');
+  if (final.conversation_id) await AsyncStorage.setItem('conversation_id', final.conversation_id);
+  return final;
 };
 
 export const checkHealth = async (serverUrl) => {

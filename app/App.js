@@ -5,6 +5,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
   sendMessage,
+  streamMessage,
   newConversation,
   getConversations,
   loadConversation,
@@ -16,7 +17,7 @@ import {
 } from './src/services/api';
 import { listenForBriefTaps } from './src/services/notifications';
 import { ThemeProvider, useStyles, useTheme, type, radius } from './src/theme';
-import { bump } from './src/haptics';
+import { bump, tap } from './src/haptics';
 import TasksScreen from './src/screens/TasksScreen';
 import BriefScreen from './src/screens/BriefScreen';
 import SettingsScreen from './src/screens/SettingsScreen';
@@ -65,6 +66,7 @@ function Chat() {
   const [currentServerId, setCurrentServerId] = useState('mac');
   const [server, setServerInfo] = useState({ status: 'checking', model: null });
   const [toast, setToast] = useState({ message: '', stamp: 0 });
+  const [thinkMode, setThinkMode] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -106,21 +108,55 @@ function Chat() {
   const showToast = (message) => setToast({ message, stamp: Date.now() });
 
   // ---- Chat ----
+  // The reply streams into the last message, which starts as an empty
+  // placeholder (shown as typing dots plus any tool status).
+  const updateReply = (fn) =>
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (!last || last.role !== 'assistant' || !last.streaming) return prev;
+      return [...prev.slice(0, -1), { ...last, ...fn(last) }];
+    });
+
   const send = async (text) => {
     const userMessage = (text || '').trim();
     if (!userMessage || loading) return;
     bump();
     setInput('');
-    setMessages((prev) => [...prev.filter((m) => m.role !== 'error'), { role: 'user', content: userMessage }]);
+    setMessages((prev) => [
+      ...prev.filter((m) => m.role !== 'error'),
+      { role: 'user', content: userMessage },
+      { role: 'assistant', content: '', streaming: true, status: null, thinking: '' },
+    ]);
     setLoading(true);
+    let gotEvents = false;
     try {
-      const data = await sendMessage(userMessage);
-      setMessages((prev) => [...prev, { role: 'assistant', content: data.response }]);
-      if (!activeConversationId && data.conversation_id) setActiveConversationId(data.conversation_id);
+      const final = await streamMessage(userMessage, {
+        think: thinkMode ? true : null,
+        onEvent: (e) => {
+          gotEvents = true;
+          if (e.type === 'delta') updateReply((m) => ({ content: m.content + e.text, status: null }));
+          else if (e.type === 'thinking') updateReply((m) => ({ thinking: m.thinking + e.text }));
+          else if (e.type === 'status') updateReply(() => ({ status: e.text }));
+          else if (e.type === 'reset') updateReply(() => ({ content: '' }));
+        },
+      }).catch(async (error) => {
+        // Streaming unavailable (e.g. a proxy buffered it away): fall back to
+        // the one-shot endpoint, unless the server already answered with an error.
+        if (gotEvents || error.response) throw error;
+        console.log('[SANA] stream failed, falling back:', error.message);
+        const data = await sendMessage(userMessage);
+        updateReply(() => ({ content: data.response }));
+        return { response: data.response, conversation_id: data.conversation_id };
+      });
+      updateReply(() => ({ content: final.response, streaming: false, status: null, thoughtSeconds: final.thought_seconds }));
+      if (!activeConversationId && final.conversation_id) setActiveConversationId(final.conversation_id);
       if (server.status !== 'online') refreshServer();
     } catch (error) {
       console.log('[SANA] send error:', error.message);
-      setMessages((prev) => [...prev, { role: 'error', content: describeError(error), retry: userMessage }]);
+      setMessages((prev) => [
+        ...prev.filter((m) => !(m.role === 'assistant' && m.streaming)),
+        { role: 'error', content: describeError(error), retry: userMessage },
+      ]);
     } finally {
       setLoading(false);
     }
@@ -280,20 +316,44 @@ function Chat() {
         ) : (
           <ScrollView ref={scrollRef} style={styles.flex} contentContainerStyle={styles.messages} keyboardDismissMode="interactive" keyboardShouldPersistTaps="handled">
             {messages.map((m, i) => (
-              <MessageBubble key={i} role={m.role} content={m.content} onCopied={() => showToast('Copied')} onRetry={m.retry ? () => retry(m.retry) : null} />
+              <MessageBubble
+                key={i}
+                role={m.role}
+                content={m.content}
+                streaming={m.streaming}
+                status={m.status}
+                thinking={m.thinking}
+                thoughtSeconds={m.thoughtSeconds}
+                onCopied={() => showToast('Copied')}
+                onRetry={m.retry ? () => retry(m.retry) : null}
+              />
             ))}
-            {loading && <MessageBubble role="typing" />}
           </ScrollView>
         )}
 
         {/* Composer */}
         <View style={styles.composer}>
           <View style={styles.inputRow}>
+            <IconButton
+              name={thinkMode ? 'bulb' : 'bulb-outline'}
+              label={thinkMode ? 'Think mode on. Tap to turn off' : 'Think harder: slower, more careful answers'}
+              variant="ghost"
+              size={34}
+              iconSize={19}
+              color={thinkMode ? colors.accentText : colors.textMuted}
+              style={[styles.thinkBtn, thinkMode && styles.thinkBtnOn]}
+              haptic={false}
+              onPress={() => {
+                tap();
+                setThinkMode((on) => !on);
+                showToast(thinkMode ? 'Think mode off' : 'Think mode on: slower, more careful answers');
+              }}
+            />
             <TextInput
               style={styles.input}
               value={input}
               onChangeText={setInput}
-              placeholder="Message SANA"
+              placeholder={thinkMode ? 'Ask something hard' : 'Message SANA'}
               placeholderTextColor={colors.textFaint}
               multiline
               maxLength={2000}
@@ -380,11 +440,13 @@ const makeStyles = (c) =>
       alignItems: 'flex-end',
       backgroundColor: c.surface,
       borderRadius: radius.xl,
-      paddingLeft: 18,
+      paddingLeft: 6,
       paddingRight: 6,
       paddingVertical: 6,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: c.border,
     },
+    thinkBtn: { marginRight: 4 },
+    thinkBtnOn: { backgroundColor: c.accentSoft },
     input: { ...type.body, flex: 1, color: c.text, paddingTop: 8, paddingBottom: 8, maxHeight: 140 },
   });
