@@ -7,13 +7,14 @@
 # Homebrew/system Python (avoids the PEP 668 "externally-managed" error).
 #
 # Override the model/port if you like:
-#   SANA_MODEL=qwen2.5:7b ./run_mac.sh
+#   SANA_MODEL=qwen2.5:14b ./run_mac.sh
+#   SANA_THINK=true        ./run_mac.sh   # let Qwen 3.5 reason first (slower)
 #   SANA_PORT=8080        ./run_mac.sh
 #
 set -euo pipefail
 cd "$(dirname "$0")"
 
-MODEL="${SANA_MODEL:-qwen2.5:14b}"
+MODEL="${SANA_MODEL:-qwen3.5:35b}"
 PORT="${SANA_PORT:-8000}"
 VENV=".venv"
 
@@ -46,7 +47,7 @@ fi
 if ! curl -s "http://localhost:11434/api/tags" | grep -q "\"${MODEL%%:*}"; then
   echo "!! Model '$MODEL' not found in Ollama."
   echo "   Pull it (large download):   ollama pull $MODEL"
-  echo "   ...or use one you have:      SANA_MODEL=qwen2.5:7b ./run_mac.sh"
+  echo "   ...or use one you have:      SANA_MODEL=qwen2.5:14b ./run_mac.sh"
   exit 1
 fi
 
@@ -103,4 +104,5 @@ fi
 # 7. Start the server. 0.0.0.0 so the phone can reach it at the Mac's Tailscale IP.
 echo "==> Starting SANA backend on 0.0.0.0:$PORT  (Ctrl-C to stop)"
 export SANA_MODEL="$MODEL"
+export SANA_THINK="${SANA_THINK:-false}"
 exec python -m uvicorn main:app --host 0.0.0.0 --port "$PORT"

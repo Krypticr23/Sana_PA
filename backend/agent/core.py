@@ -7,6 +7,7 @@ from typing import Optional
 import httpx
 
 from agent.memory import MemoryManager
+from agent.memory_tools import MemoryToolkit, MEMORY_TOOLS, MEMORY_TOOL_NAMES
 
 # Calendar tools are optional: only meaningfully available on the Mac (EventKit).
 # Importing apple_calendar is always safe — it guards the EventKit import — so
@@ -29,8 +30,16 @@ _REMINDER_TOOL_NAMES = {t["function"]["name"] for t in REMINDER_TOOLS}
 OLLAMA_URL = os.environ.get("SANA_OLLAMA_URL", "http://localhost:11434/api/chat")
 MODEL = os.environ.get("SANA_MODEL", "llama3.2:1b")
 
+# Qwen 3.5 / Qwen 3 "think" before answering by default, which is slow on a
+# laptop. SANA_THINK=false turns that off (run_mac.sh does this); unset leaves
+# Ollama's default, which is what older models like llama3.2 need.
+_THINK = os.environ.get("SANA_THINK")
+
 # Max round-trips where the model calls tools before we force a text answer.
 MAX_TOOL_ITERS = 5
+
+# Generous: the first request after start has to load a ~20 GB model.
+OLLAMA_TIMEOUT = float(os.environ.get("SANA_OLLAMA_TIMEOUT", "300"))
 
 
 def _calendar_tools_enabled() -> bool:
@@ -49,6 +58,21 @@ def _reminder_tools_enabled() -> bool:
     return bool(_EVENTKIT_AVAILABLE and ReminderToolkit)
 
 
+def _memory_tools_enabled() -> bool:
+    """Memory tools need a tool-capable model, so they default on with the
+    EventKit tools (the Mac) and off on the Jetson's 1b model."""
+    flag = os.environ.get("SANA_ENABLE_MEMORY_TOOLS")
+    if flag is not None:
+        return flag.lower() in ("1", "true", "yes", "on")
+    return _calendar_tools_enabled() or _reminder_tools_enabled()
+
+
+def _ollama_options(payload: dict) -> dict:
+    if _THINK is not None:
+        payload["think"] = _THINK.lower() in ("1", "true", "yes", "on")
+    return payload
+
+
 def agent_status() -> dict:
     """Config snapshot for the /health/tools diagnostic endpoint."""
     return {
@@ -57,7 +81,9 @@ def agent_status() -> dict:
         "eventkit_available": _EVENTKIT_AVAILABLE,
         "calendar_tools_enabled": _calendar_tools_enabled(),
         "reminder_tools_enabled": _reminder_tools_enabled(),
-        "tool_names": [t["function"]["name"] for t in CALENDAR_TOOLS + REMINDER_TOOLS],
+        "memory_tools_enabled": _memory_tools_enabled(),
+        "think": _THINK,
+        "tool_names": [t["function"]["name"] for t in CALENDAR_TOOLS + REMINDER_TOOLS + MEMORY_TOOLS],
     }
 
 
@@ -78,6 +104,16 @@ read them on this server and suggest switching to the Mac server. Never invent
 events or tasks.
 
 Always respond in a helpful, natural tone.
+"""
+
+# Appended when memory tools are active.
+MEMORY_ADDENDUM = """
+
+You have a long-term memory of the user. When they tell you something lasting
+about themselves (preferences, people in their life, routines, goals), save it
+with remember_fact and say briefly that you'll remember it. If they ask you to
+forget something, or a saved fact is out of date, use forget_fact with its id.
+Never save passwords, codes, or other secrets.
 """
 
 # Appended only when reminder tools are active (i.e. running on the Mac).
@@ -132,18 +168,27 @@ class AgentCore:
         self._tools_enabled = self._calendar_enabled or self._reminders_enabled
         self.toolkit = CalendarToolkit() if self._calendar_enabled else None
         self.reminder_toolkit = ReminderToolkit() if self._reminders_enabled else None
-        self._tools = (CALENDAR_TOOLS if self._calendar_enabled else []) + (
-            REMINDER_TOOLS if self._reminders_enabled else []
+        self._memory_enabled = _memory_tools_enabled()
+        self.memory_toolkit = MemoryToolkit(self.memory)
+        self._tools = (
+            (CALENDAR_TOOLS if self._calendar_enabled else [])
+            + (REMINDER_TOOLS if self._reminders_enabled else [])
+            + (MEMORY_TOOLS if self._memory_enabled else [])
         )
         print(
             f"[SANA] AgentCore ready | model={MODEL} "
             f"| eventkit={_EVENTKIT_AVAILABLE} "
             f"| calendar_tools={'ON' if self._calendar_enabled else 'OFF'} "
-            f"| reminder_tools={'ON' if self._reminders_enabled else 'OFF'}"
+            f"| reminder_tools={'ON' if self._reminders_enabled else 'OFF'} "
+            f"| memory_tools={'ON' if self._memory_enabled else 'OFF'}"
         )
 
-    def _dispatch(self, name: str, args) -> dict:
+    def _dispatch(self, user_id: str, name: str, args) -> dict:
         """Route a tool call to the toolkit that owns it."""
+        if name in MEMORY_TOOL_NAMES:
+            if not self._memory_enabled:
+                return {"status": "error", "message": "Memory tools are disabled on this server."}
+            return self.memory_toolkit.dispatch(user_id, name, args)
         if name in _REMINDER_TOOL_NAMES:
             if self.reminder_toolkit is None:
                 return {"status": "error", "message": "Reminder tools are disabled on this server."}
@@ -152,9 +197,20 @@ class AgentCore:
             return {"status": "error", "message": "Calendar tools are disabled on this server."}
         return self.toolkit.dispatch(name, args)
 
-    def _system_prompt(self) -> str:
+    def _facts_section(self, user_id: str) -> str:
+        facts = self.memory.get_facts(user_id)
+        if not facts:
+            return ""
+        lines = "\n".join(f"- {f['fact']}  (id: {f['id']})" for f in facts)
+        return f"\n\nWhat you know about the user (from earlier conversations):\n{lines}\n"
+
+    def _system_prompt(self, user_id: str) -> str:
+        prompt = SYSTEM_PROMPT
+        if self._memory_enabled:
+            prompt += MEMORY_ADDENDUM
+        prompt += self._facts_section(user_id)
         if not self._tools_enabled:
-            return SYSTEM_PROMPT
+            return prompt
         now = datetime.now()
         today = now.date()
         ref_lines = []
@@ -162,7 +218,7 @@ class AgentCore:
             d = today + timedelta(days=i)
             tag = "   <- today" if i == 0 else ("   <- tomorrow" if i == 1 else "")
             ref_lines.append(f"  {d.isoformat()} ({d.strftime('%A')}){tag}")
-        prompt = SYSTEM_PROMPT + TOOLS_ADDENDUM.format(
+        prompt += TOOLS_ADDENDUM.format(
             now=now.strftime("%Y-%m-%dT%H:%M"),
             weekday=now.strftime("%A"),
             date_ref="\n".join(ref_lines),
@@ -173,15 +229,15 @@ class AgentCore:
 
     async def chat(self, user_id: str, message: str, conversation_id: Optional[str] = None) -> dict:
         history = self.memory.get_history(user_id, conversation_id)
-        messages = [{"role": "system", "content": self._system_prompt()}]
+        messages = [{"role": "system", "content": self._system_prompt(user_id)}]
         messages.extend(history)
         messages.append({"role": "user", "content": message})
 
         assistant_message = ""
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
             for _ in range(MAX_TOOL_ITERS):
-                payload = {"model": MODEL, "messages": messages, "stream": False}
-                if self._tools_enabled:
+                payload = _ollama_options({"model": MODEL, "messages": messages, "stream": False})
+                if self._tools:
                     payload["tools"] = self._tools
 
                 response = await client.post(OLLAMA_URL, json=payload)
@@ -191,7 +247,7 @@ class AgentCore:
 
                 tool_calls = msg.get("tool_calls")
                 if not tool_calls:
-                    if self._tools_enabled:
+                    if self._tools:
                         print("[SANA] model answered with NO tool calls this turn")
                     assistant_message = msg.get("content", "")
                     break
@@ -206,7 +262,7 @@ class AgentCore:
                     name = fn.get("name", "")
                     args = fn.get("arguments", {})
                     # EventKit is blocking — run it off the event loop.
-                    result = await asyncio.to_thread(self._dispatch, name, args)
+                    result = await asyncio.to_thread(self._dispatch, user_id, name, args)
                     print(f"[SANA]   tool {name} args={args} -> {result.get('status')}")
                     messages.append({"role": "tool", "content": json.dumps(result)})
             else:
@@ -223,3 +279,15 @@ class AgentCore:
             assistant_message=assistant_message,
         )
         return {"response": assistant_message, "conversation_id": conv_id}
+
+    async def generate(self, system: str, user: str) -> str:
+        """One-shot completion with no tools or history (used by the morning brief)."""
+        payload = _ollama_options({
+            "model": MODEL,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "stream": False,
+        })
+        async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
+            response = await client.post(OLLAMA_URL, json=payload)
+            response.raise_for_status()
+            return response.json().get("message", {}).get("content", "")

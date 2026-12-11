@@ -132,3 +132,43 @@ class MemoryManager:
             conn.execute("DELETE FROM conversations WHERE user_id = ?", (user_id,))
             conn.commit()
         return len(ids)
+
+    # ------------------------------------------------------------ user facts
+    # Long-term memory: short facts about the user that outlive any single
+    # conversation ("prefers morning workouts", "dentist is Dr. Rao"). They're
+    # injected into the system prompt on every chat.
+
+    def add_fact(self, user_id: str, fact: str) -> dict:
+        fact = " ".join(fact.split())
+        if not fact:
+            raise ValueError("fact is empty")
+        with sqlite3.connect(DB_PATH) as conn:
+            existing = conn.execute(
+                "SELECT id, fact, created_at FROM user_facts WHERE user_id = ? AND lower(fact) = lower(?)",
+                (user_id, fact),
+            ).fetchone()
+            if existing:
+                return {"id": existing[0], "fact": existing[1], "created_at": existing[2]}
+            row = {"id": str(uuid.uuid4()), "fact": fact, "created_at": datetime.utcnow().isoformat()}
+            conn.execute(
+                "INSERT INTO user_facts (id, user_id, fact, created_at) VALUES (?, ?, ?, ?)",
+                (row["id"], user_id, fact, row["created_at"]),
+            )
+            conn.commit()
+        return row
+
+    def get_facts(self, user_id: str, limit: int = 100) -> list:
+        with sqlite3.connect(DB_PATH) as conn:
+            rows = conn.execute(
+                "SELECT id, fact, created_at FROM user_facts WHERE user_id = ? ORDER BY created_at ASC LIMIT ?",
+                (user_id, limit),
+            ).fetchall()
+        return [{"id": r[0], "fact": r[1], "created_at": r[2]} for r in rows]
+
+    def delete_fact(self, user_id: str, fact_id: str) -> bool:
+        with sqlite3.connect(DB_PATH) as conn:
+            cur = conn.execute(
+                "DELETE FROM user_facts WHERE id = ? AND user_id = ?", (fact_id, user_id)
+            )
+            conn.commit()
+        return cur.rowcount > 0

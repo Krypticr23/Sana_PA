@@ -69,6 +69,7 @@ SANA is a personal AI agent that runs entirely on your own hardware. It uses a l
 - [Setup Guide](docs/SETUP.md) — Full installation from scratch
 - [Architecture](docs/ARCHITECTURE.md) — Deep dive into how it works
 - [Calendar](docs/CALENDAR.md) / [Reminders](docs/REMINDERS.md) — Apple integrations (Mac)
+- [Morning brief & memory](docs/BRIEF_AND_MEMORY.md) — daily brief, long-term memory, model choice
 - [Troubleshooting](docs/TROUBLESHOOTING.md) — Common issues and fixes
 - [Backend README](backend/README.md) — Backend-specific docs
 
