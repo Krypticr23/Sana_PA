@@ -39,7 +39,14 @@
             "backgroundColor": "#0B0B0F"
           }
         }
-      ]
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "SANA uses the microphone when you tap the mic to talk to it. Audio is transcribed on your own Mac."
+        }
+      ],
+      "expo-asset"
     ]
   }
 }

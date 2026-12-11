@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import uvicorn
 
-from routers import chat, calendar, tasks, health, memory, brief
+from routers import chat, calendar, tasks, health, memory, brief, voice
 
 app = FastAPI(
     title="SANA - Personal AI Agent",
@@ -70,6 +70,7 @@ app.include_router(calendar.router, prefix="/calendar", tags=["calendar"])
 app.include_router(tasks.router, prefix="/tasks", tags=["tasks"])
 app.include_router(memory.router, prefix="/memory", tags=["memory"])
 app.include_router(brief.router, prefix="/brief", tags=["brief"])
+app.include_router(voice.router, prefix="/voice", tags=["voice"])
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

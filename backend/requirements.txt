@@ -11,3 +11,8 @@ python-multipart>=0.0.12
 # skipped automatically on the Jetson/Linux, so `pip install -r requirements.txt`
 # works on both nodes.
 pyobjc-framework-EventKit>=10.0; sys_platform == "darwin"
+
+# Voice (speech-to-text + text-to-speech, all local). Mac only for now: the
+# Jetson's small model doesn't do voice yet, and this keeps its install lean.
+faster-whisper>=1.0; sys_platform == "darwin"
+piper-tts>=1.2; sys_platform == "darwin"

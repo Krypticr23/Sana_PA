@@ -21,7 +21,7 @@ const hideOpenMarkers = (text) => {
 // Long-press copies the text; error messages get a Retry button. A streaming
 // assistant message shows typing dots plus `status` until text arrives, and
 // any `thinking` (Think mode) sits behind a tappable "Thought for Ns" label.
-export default function MessageBubble({ role, content, streaming, status, thinking, thoughtSeconds, onCopied, onRetry }) {
+export default function MessageBubble({ role, content, streaming, status, thinking, thoughtSeconds, onCopied, onRetry, onSpeak }) {
   const styles = useStyles(makeStyles);
   const { colors } = useTheme();
   const [showThinking, setShowThinking] = useState(false);
@@ -105,6 +105,12 @@ export default function MessageBubble({ role, content, streaming, status, thinki
             <Markdown>{streaming ? hideOpenMarkers(content) : content}</Markdown>
           </Pressable>
         )}
+        {onSpeak ? (
+          <Pressable onPress={onSpeak} hitSlop={8} style={({ pressed }) => [styles.readAloud, pressed && styles.pressed]} accessibilityRole="button" accessibilityLabel="Read this reply aloud">
+            <Ionicons name="volume-medium-outline" size={15} color={colors.textMuted} />
+            <Text style={styles.readAloudText}>Read aloud</Text>
+          </Pressable>
+        ) : null}
       </View>
     </View>
   );
@@ -121,6 +127,8 @@ const makeStyles = (c) =>
     avatar: { marginRight: 12, marginTop: 1 },
     assistantBody: { flex: 1, paddingTop: 1 },
     waitingRow: { flexDirection: 'row', alignItems: 'center' },
+    readAloud: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', marginTop: 8, paddingVertical: 2 },
+    readAloudText: { ...type.caption, color: c.textMuted, marginLeft: 5 },
     statusText: { ...type.caption, color: c.textMuted, marginLeft: 6 },
     thoughtChip: {
       flexDirection: 'row',

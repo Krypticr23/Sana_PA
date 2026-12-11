@@ -57,7 +57,7 @@ SANA is a personal AI agent that runs entirely on your own hardware. It uses a l
 - [ ] **Week 2** — React Native mobile app (iOS + Android)
 - [x] **Week 3** — Apple Calendar + Reminders (tasks) integration (Mac server)
 - [ ] **Week 4** — Desktop clients (macOS + Windows)
-- [ ] **Week 5** — Voice interface (Whisper + Piper)
+- [x] **Week 5** — Voice interface (Whisper + Piper)
 - [ ] **Week 6** — Polish, final testing, physical enclosure
 
 **Target:** Fully functional cross-platform PA by end of June.
@@ -70,6 +70,7 @@ SANA is a personal AI agent that runs entirely on your own hardware. It uses a l
 - [Architecture](docs/ARCHITECTURE.md) — Deep dive into how it works
 - [Calendar](docs/CALENDAR.md) / [Reminders](docs/REMINDERS.md) — Apple integrations (Mac)
 - [Morning brief & memory](docs/BRIEF_AND_MEMORY.md) — daily brief, long-term memory, model choice
+- [Voice](docs/VOICE.md) — talk to SANA, hear it answer (all local)
 - [Troubleshooting](docs/TROUBLESHOOTING.md) — Common issues and fixes
 - [Backend README](backend/README.md) — Backend-specific docs
 

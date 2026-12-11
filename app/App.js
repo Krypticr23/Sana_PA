@@ -3,6 +3,7 @@ import { AppState, Alert, KeyboardAvoidingView, Modal, Platform, Pressable, Scro
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
+import { useAudioRecorder, RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, createAudioPlayer } from 'expo-audio';
 import {
   sendMessage,
   streamMessage,
@@ -13,6 +14,8 @@ import {
   deleteAllConversations,
   getCurrentServerId,
   getServerInfo,
+  transcribeAudio,
+  speechSource,
   SERVERS,
 } from './src/services/api';
 import { listenForBriefTaps } from './src/services/notifications';
@@ -67,6 +70,11 @@ function Chat() {
   const [server, setServerInfo] = useState({ status: 'checking', model: null });
   const [toast, setToast] = useState({ message: '', stamp: 0 });
   const [thinkMode, setThinkMode] = useState(false);
+  const [voiceState, setVoiceState] = useState('idle'); // idle | recording | transcribing
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [speaking, setSpeaking] = useState(false);
+  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const playerRef = useRef(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -107,6 +115,100 @@ function Chat() {
 
   const showToast = (message) => setToast({ message, stamp: Date.now() });
 
+  // ---- Voice ----
+  useEffect(() => {
+    if (voiceState !== 'recording') return undefined;
+    const started = Date.now();
+    setRecordSeconds(0);
+    const t = setInterval(() => setRecordSeconds(Math.floor((Date.now() - started) / 1000)), 250);
+    return () => clearInterval(t);
+  }, [voiceState]);
+
+  const stopSpeaking = () => {
+    const player = playerRef.current;
+    playerRef.current = null;
+    if (player) {
+      try {
+        player.pause();
+        player.remove();
+      } catch (e) {
+        // Already released; nothing to stop.
+      }
+    }
+    setSpeaking(false);
+  };
+
+  // Plays SANA's spoken version of `text` (Piper on the Mac).
+  const speak = async (text) => {
+    stopSpeaking();
+    try {
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
+      const player = createAudioPlayer(await speechSource(text));
+      playerRef.current = player;
+      setSpeaking(true);
+      player.addListener('playbackStatusUpdate', (st) => {
+        if (st.didJustFinish && playerRef.current === player) stopSpeaking();
+      });
+      player.play();
+    } catch (e) {
+      console.log('[SANA] speak error:', e.message);
+      setSpeaking(false);
+      showToast("Couldn't play SANA's voice");
+    }
+  };
+
+  const startRecording = async () => {
+    stopSpeaking();
+    try {
+      const perm = await requestRecordingPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Microphone is off', 'Allow microphone access for this app in your phone settings to talk to SANA.');
+        return;
+      }
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      bump();
+      setVoiceState('recording');
+    } catch (e) {
+      console.log('[SANA] record error:', e.message);
+      setVoiceState('idle');
+      showToast("Couldn't start the microphone");
+    }
+  };
+
+  // Stops recording; with send=true transcribes it and sends it as a message
+  // that SANA answers out loud.
+  const finishRecording = async (sendIt) => {
+    let uri = null;
+    try {
+      await recorder.stop();
+      uri = recorder.uri;
+    } catch (e) {
+      console.log('[SANA] stop error:', e.message);
+    }
+    setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+    if (!sendIt || !uri) {
+      setVoiceState('idle');
+      return;
+    }
+    tap();
+    setVoiceState('transcribing');
+    try {
+      const text = await transcribeAudio(uri);
+      setVoiceState('idle');
+      if (!text) {
+        showToast("Didn't catch that. Try again");
+        return;
+      }
+      send(text, { speakReply: true });
+    } catch (e) {
+      console.log('[SANA] transcribe error:', e.message);
+      setVoiceState('idle');
+      Alert.alert("Couldn't understand that", describeError(e));
+    }
+  };
+
   // ---- Chat ----
   // The reply streams into the last message, which starts as an empty
   // placeholder (shown as typing dots plus any tool status).
@@ -117,7 +219,7 @@ function Chat() {
       return [...prev.slice(0, -1), { ...last, ...fn(last) }];
     });
 
-  const send = async (text) => {
+  const send = async (text, { speakReply = false } = {}) => {
     const userMessage = (text || '').trim();
     if (!userMessage || loading) return;
     bump();
@@ -149,6 +251,7 @@ function Chat() {
         return { response: data.response, conversation_id: data.conversation_id };
       });
       updateReply(() => ({ content: final.response, streaming: false, status: null, thoughtSeconds: final.thought_seconds }));
+      if (speakReply && final.response) speak(final.response);
       if (!activeConversationId && final.conversation_id) setActiveConversationId(final.conversation_id);
       if (server.status !== 'online') refreshServer();
     } catch (error) {
@@ -326,6 +429,7 @@ function Chat() {
                 thoughtSeconds={m.thoughtSeconds}
                 onCopied={() => showToast('Copied')}
                 onRetry={m.retry ? () => retry(m.retry) : null}
+                onSpeak={m.role === 'assistant' && !m.streaming && m.content ? () => speak(m.content) : null}
               />
             ))}
           </ScrollView>
@@ -333,6 +437,47 @@ function Chat() {
 
         {/* Composer */}
         <View style={styles.composer}>
+          {speaking && (
+            <View style={styles.speakingBar} accessibilityLiveRegion="polite">
+              <Ionicons name="volume-high" size={16} color={colors.accentText} />
+              <Text style={styles.speakingText}>SANA is speaking…</Text>
+              <Pressable onPress={stopSpeaking} style={({ pressed }) => [styles.speakingStop, pressed && { opacity: 0.6 }]} accessibilityRole="button" accessibilityLabel="Stop speaking">
+                <Ionicons name="stop" size={12} color={colors.text} />
+                <Text style={styles.speakingStopText}>Stop</Text>
+              </Pressable>
+            </View>
+          )}
+          {voiceState !== 'idle' ? (
+            <View style={[styles.inputRow, styles.voiceRow]}>
+              <IconButton
+                name="close"
+                label="Cancel recording"
+                variant="soft"
+                size={36}
+                disabled={voiceState === 'transcribing'}
+                onPress={() => finishRecording(false)}
+              />
+              <View style={styles.voiceCenter} accessibilityLiveRegion="polite">
+                {voiceState === 'recording' ? (
+                  <>
+                    <View style={styles.recDot} />
+                    <Text style={styles.voiceText}>{'Listening…  ' + Math.floor(recordSeconds / 60) + ':' + String(recordSeconds % 60).padStart(2, '0')}</Text>
+                  </>
+                ) : (
+                  <Text style={styles.voiceText}>Transcribing…</Text>
+                )}
+              </View>
+              <IconButton
+                name="checkmark"
+                label="Stop and send"
+                variant="accent"
+                iconSize={20}
+                disabled={voiceState !== 'recording'}
+                onPress={() => finishRecording(true)}
+                haptic={false}
+              />
+            </View>
+          ) : (
           <View style={styles.inputRow}>
             <IconButton
               name={thinkMode ? 'bulb' : 'bulb-outline'}
@@ -360,8 +505,13 @@ function Chat() {
               accessibilityLabel="Message SANA"
               {...WEB_SINGLE_ROW}
             />
-            <IconButton name="arrow-up" label="Send message" variant="accent" iconSize={19} disabled={!canSend} onPress={() => send(input)} haptic={false} />
+            {input.trim() || loading ? (
+              <IconButton name="arrow-up" label="Send message" variant="accent" iconSize={19} disabled={!canSend} onPress={() => send(input)} haptic={false} />
+            ) : (
+              <IconButton name="mic" label="Talk to SANA" variant="accent" iconSize={19} onPress={startRecording} haptic={false} />
+            )}
           </View>
+          )}
         </View>
       </KeyboardAvoidingView>
 
@@ -447,6 +597,24 @@ const makeStyles = (c) =>
       borderColor: c.border,
     },
     thinkBtn: { marginRight: 4 },
+    voiceRow: { alignItems: 'center', paddingLeft: 6 },
+    voiceCenter: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 36 },
+    recDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: c.danger, marginRight: 8 },
+    voiceText: { ...type.callout, color: c.text, fontVariant: ['tabular-nums'] },
+    speakingBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'center',
+      backgroundColor: c.accentSoft,
+      borderRadius: radius.pill,
+      paddingLeft: 12,
+      paddingRight: 4,
+      paddingVertical: 4,
+      marginBottom: 8,
+    },
+    speakingText: { ...type.caption, fontWeight: '600', color: c.accentText, marginLeft: 6, marginRight: 10 },
+    speakingStop: { flexDirection: 'row', alignItems: 'center', backgroundColor: c.surface, borderRadius: radius.pill, paddingHorizontal: 10, paddingVertical: 5 },
+    speakingStopText: { ...type.caption, fontWeight: '600', color: c.text, marginLeft: 4 },
     thinkBtnOn: { backgroundColor: c.accentSoft },
     input: { ...type.body, flex: 1, color: c.text, paddingTop: 8, paddingBottom: 8, maxHeight: 140 },
   });

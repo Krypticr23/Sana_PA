@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import axios from 'axios';
 import { fetch as streamingFetch } from 'expo/fetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -273,4 +274,34 @@ export const getServerInfo = async () => {
   } catch (error) {
     return { status: 'offline', model: null };
   }
+};
+
+// ---- Voice (local Whisper + Piper on the Mac) ----
+// Uploads a recording (file:// on phones, blob: on web) and returns the text.
+export const transcribeAudio = async (uri) => {
+  const form = new FormData();
+  if (uri.startsWith('blob:') || uri.startsWith('data:')) {
+    const blob = await (await fetch(uri)).blob();
+    form.append('audio', blob, blob.type.includes('webm') ? 'speech.webm' : 'speech.m4a');
+  } else {
+    form.append('audio', { uri, name: 'speech.m4a', type: 'audio/m4a' });
+  }
+  const baseURL = await getActiveServer();
+  const headers = await authHeaders({ 'Content-Type': 'multipart/form-data' });
+  const client = axios.create({ baseURL, timeout: 120000, headers });
+  const response = await client.post('/voice/transcribe', form);
+  return (response.data.text || '').trim();
+};
+
+// An audio source the player can stream SANA's spoken reply from. Phones'
+// players send the API-key header themselves; the web player can't, so on web
+// fetch the WAV here and hand over a local blob URL.
+export const speechSource = async (text) => {
+  const baseURL = (await getActiveServer()).replace(/\/$/, '');
+  const uri = baseURL + '/voice/speak?text=' + encodeURIComponent(text);
+  const headers = await authHeaders();
+  if (Platform.OS !== 'web') return { uri, headers };
+  const response = await fetch(uri, { headers });
+  if (!response.ok) throw new Error('Speech request failed with status ' + response.status);
+  return URL.createObjectURL(await response.blob());
 };
