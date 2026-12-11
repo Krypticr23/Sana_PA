@@ -67,7 +67,13 @@ def _memory_tools_enabled() -> bool:
     return _calendar_tools_enabled() or _reminder_tools_enabled()
 
 
+# How long Ollama keeps the model in memory after a request. Its default (5m)
+# means a ~20 s reload after any pause; "-1" keeps it loaded until Ollama quits.
+_KEEP_ALIVE = os.environ.get("SANA_KEEP_ALIVE", "2h")
+
+
 def _ollama_options(payload: dict) -> dict:
+    payload["keep_alive"] = _KEEP_ALIVE
     if _THINK is not None:
         payload["think"] = _THINK.lower() in ("1", "true", "yes", "on")
     return payload
@@ -150,7 +156,8 @@ Rules for reminder tools:
 TOOLS_ADDENDUM = """
 
 You have live access to the user's Apple data through tools.
-The current date and time is {now} ({weekday}).
+Today is {today} ({weekday}). The current time is given at the start of the
+user's latest message.
 
 DATE REFERENCE — use these EXACT dates. Do NOT calculate dates yourself:
 {date_ref}
@@ -231,8 +238,11 @@ class AgentCore:
             d = today + timedelta(days=i)
             tag = "   <- today" if i == 0 else ("   <- tomorrow" if i == 1 else "")
             ref_lines.append(f"  {d.isoformat()} ({d.strftime('%A')}){tag}")
+        # Only the date goes in the system prompt (changes once a day), never the
+        # time: an unchanged system prompt lets Ollama reuse its cached work on
+        # these ~3,400 tokens instead of re-reading them for every message.
         prompt += TOOLS_ADDENDUM.format(
-            now=now.strftime("%Y-%m-%dT%H:%M"),
+            today=today.isoformat(),
             weekday=now.strftime("%A"),
             date_ref="\n".join(ref_lines),
         )
@@ -244,7 +254,11 @@ class AgentCore:
         history = self.memory.get_history(user_id, conversation_id)
         messages = [{"role": "system", "content": self._system_prompt(user_id)}]
         messages.extend(history)
-        messages.append({"role": "user", "content": message})
+        # The clock rides on the newest message (see _system_prompt). Only the
+        # model sees this prefix; history stores the user's words as typed.
+        stamp = datetime.now().strftime("%H:%M")
+        content = f"[{stamp}] {message}" if self._tools_enabled else message
+        messages.append({"role": "user", "content": content})
 
         assistant_message = ""
         async with httpx.AsyncClient(timeout=OLLAMA_TIMEOUT) as client:
