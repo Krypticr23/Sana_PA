@@ -93,6 +93,12 @@ if ! python test_calendar.py access; then
   echo "   Enable it under System Settings -> Privacy & Security -> Calendars,"
   echo "   then restart this script. Starting the server anyway..."
 fi
+echo "==> Checking Apple Reminders access (approve the prompt if it appears)..."
+if ! python test_reminders.py access; then
+  echo "!! WARNING: Reminders access not granted yet."
+  echo "   Enable it under System Settings -> Privacy & Security -> Reminders,"
+  echo "   then restart this script. Starting the server anyway..."
+fi
 
 # 7. Start the server. 0.0.0.0 so the phone can reach it at the Mac's Tailscale IP.
 echo "==> Starting SANA backend on 0.0.0.0:$PORT  (Ctrl-C to stop)"
