@@ -18,7 +18,7 @@ export const SERVERS = {
     name: 'MacBook',
     label: 'Smart Brain',
     url: 'http://100.115.8.84:8000',
-    description: 'Qwen 14B, same Tailscale network',
+    description: 'Qwen 3.5 35B, same Tailscale network',
   },
   jetson: {
     id: 'jetson',
@@ -211,4 +211,17 @@ export const deleteFact = async (factId) => {
   const client = await api();
   const response = await client.delete('/memory/' + USER_ID + '/' + encodeURIComponent(factId));
   return response.data;
+};
+
+// Header status: is the active server up, and which model is it running?
+export const getServerInfo = async () => {
+  try {
+    const baseURL = await getActiveServer();
+    const headers = await authHeaders();
+    const client = axios.create({ baseURL, timeout: 5000, headers });
+    const response = await client.get('/health/tools');
+    return { status: 'online', model: response.data.model };
+  } catch (error) {
+    return { status: 'offline', model: null };
+  }
 };

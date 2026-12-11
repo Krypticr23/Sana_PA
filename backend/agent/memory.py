@@ -139,16 +139,17 @@ class MemoryManager:
     # injected into the system prompt on every chat.
 
     def add_fact(self, user_id: str, fact: str) -> dict:
-        fact = " ".join(fact.split())
+        fact = " ".join(fact.split()).rstrip(".!")
         if not fact:
             raise ValueError("fact is empty")
+        key = fact.lower()
         with sqlite3.connect(DB_PATH) as conn:
-            existing = conn.execute(
-                "SELECT id, fact, created_at FROM user_facts WHERE user_id = ? AND lower(fact) = lower(?)",
-                (user_id, fact),
-            ).fetchone()
-            if existing:
-                return {"id": existing[0], "fact": existing[1], "created_at": existing[2]}
+            # Same fact with different case or a trailing period is a duplicate.
+            for row in conn.execute(
+                "SELECT id, fact, created_at FROM user_facts WHERE user_id = ?", (user_id,)
+            ).fetchall():
+                if row[1].rstrip(".!").lower() == key:
+                    return {"id": row[0], "fact": row[1], "created_at": row[2]}
             row = {"id": str(uuid.uuid4()), "fact": fact, "created_at": datetime.utcnow().isoformat()}
             conn.execute(
                 "INSERT INTO user_facts (id, user_id, fact, created_at) VALUES (?, ?, ?, ?)",

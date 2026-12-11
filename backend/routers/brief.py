@@ -25,8 +25,8 @@ router = APIRouter()
 _OVERDUE_FROM = datetime(2000, 1, 1)
 
 BRIEF_PROMPT = """You are SANA writing the user's morning brief.
-You get today's calendar events and reminders as JSON. Write 3-6 short sentences:
-greet them, walk through the day in time order, call out overdue tasks, and end
+You get today's calendar events and reminders as JSON. Write 3-5 short sentences:
+greet them in a way that fits the current time (the "now" field), walk through the day in time order, call out overdue tasks, and end
 with one practical suggestion (e.g. a free slot to tackle a task). Use only the
 events and tasks in the JSON. Never invent any. If the day is empty, say so warmly.
 Plain text, no markdown, no lists."""
