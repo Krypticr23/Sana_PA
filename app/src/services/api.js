@@ -2,23 +2,18 @@ import axios from 'axios';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SANA_URL, SANA_API_KEY } from '../config';
 
-// Preset servers. "tunnel" (ngrok) is the default so the app works from
-// anywhere without Tailscale. The Tailscale presets are kept as fallbacks for
-// when you're on the same private network.
+// Preset servers, reached privately over Tailscale (end-to-end encrypted, no
+// public URL). The Mac is the default. "tunnel" (a public ngrok URL) only
+// appears once SANA_URL in src/config.js is set to a real address.
+const TUNNEL_CONFIGURED = !!SANA_URL && !SANA_URL.includes('YOUR-DOMAIN');
+
 export const SERVERS = {
-  tunnel: {
-    id: 'tunnel',
-    name: 'Tunnel',
-    label: 'Anywhere',
-    url: SANA_URL,
-    description: 'Reach the Mac from anywhere (ngrok)',
-  },
   mac: {
     id: 'mac',
     name: 'MacBook',
     label: 'Smart Brain',
-    url: 'http://100.115.8.84:8000',
-    description: 'Qwen 3.5 35B, same Tailscale network',
+    url: 'http://100.106.5.75:8000',
+    description: 'Qwen 3.5 35B, over Tailscale',
   },
   jetson: {
     id: 'jetson',
@@ -27,10 +22,13 @@ export const SERVERS = {
     url: 'http://100.72.202.14:8000',
     description: 'Low power, Tailscale network',
   },
+  ...(TUNNEL_CONFIGURED
+    ? { tunnel: { id: 'tunnel', name: 'Tunnel', label: 'Anywhere', url: SANA_URL, description: 'Public URL (ngrok)' } }
+    : {}),
 };
 
 const USER_ID = 'krishna';
-const DEFAULT_SERVER_ID = 'tunnel';
+const DEFAULT_SERVER_ID = 'mac';
 
 const getActiveServer = async () => {
   const customUrl = await AsyncStorage.getItem('sana_custom_url');
@@ -141,7 +139,9 @@ export const deleteAllConversations = async () => {
 export const getCurrentServerId = async () => {
   const custom = await AsyncStorage.getItem('sana_custom_url');
   if (custom) return 'custom';
-  return (await AsyncStorage.getItem('sana_server_id')) || DEFAULT_SERVER_ID;
+  // A saved id may point at a preset that no longer exists (e.g. tunnel).
+  const saved = await AsyncStorage.getItem('sana_server_id');
+  return saved && SERVERS[saved] ? saved : DEFAULT_SERVER_ID;
 };
 
 export const setServer = async (serverId) => {

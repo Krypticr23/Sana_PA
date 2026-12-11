@@ -62,7 +62,7 @@ function Chat() {
   const [loading, setLoading] = useState(false);
   const [conversations, setConversations] = useState([]);
   const [activeConversationId, setActiveConversationId] = useState(null);
-  const [currentServerId, setCurrentServerId] = useState('tunnel');
+  const [currentServerId, setCurrentServerId] = useState('mac');
   const [server, setServerInfo] = useState({ status: 'checking', model: null });
   const [toast, setToast] = useState({ message: '', stamp: 0 });
 
@@ -230,7 +230,7 @@ function Chat() {
     showToast('Switched to ' + (id === 'custom' ? 'custom server' : SERVERS[id].name));
   };
 
-  const serverName = currentServerId === 'custom' ? 'Custom' : (SERVERS[currentServerId] || SERVERS.tunnel).name;
+  const serverName = currentServerId === 'custom' ? 'Custom' : (SERVERS[currentServerId] || SERVERS.mac).name;
   const statusColor = server.status === 'online' ? colors.success : server.status === 'offline' ? colors.danger : colors.warning;
   const statusText =
     server.status === 'online' ? serverName + (server.model ? ' · ' + server.model : '') : server.status === 'offline' ? serverName + ' · offline' : 'Connecting…';

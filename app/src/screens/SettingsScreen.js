@@ -85,8 +85,8 @@ export default function SettingsScreen({ onClose, currentServerId, onServerChang
     try {
       await clearCustomUrl();
       setCustomUrlInput('');
-      await setServer('tunnel');
-      onServerChanged('tunnel');
+      await setServer('mac');
+      onServerChanged('mac');
     } catch (e) {
       Alert.alert('Error', 'Failed to clear URL');
     }
